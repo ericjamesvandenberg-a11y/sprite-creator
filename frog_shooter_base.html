@@ -1,0 +1,690 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Generative Sprite Clicker — Extended Colors</title>
+<style>
+  :root{
+    --bg:#0f1724;
+    --panel:#0b1220;
+    --accent:#7dd3fc;
+    --muted:#94a3b8;
+  }
+  html,body{height:100%;margin:0;background:var(--bg);color:#e6eef6;font-family:Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial}
+  .wrap{max-width:1100px;margin:28px auto;padding:18px;}
+  header{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+  h1{font-size:20px;margin:0}
+  .center-area{display:flex;flex-direction:column;align-items:center;gap:14px;background:linear-gradient(180deg, rgba(255,255,255,0.02), transparent);padding:22px;border-radius:12px;box-shadow:0 6px 30px rgba(2,6,23,0.6)}
+  #clickSquare{
+    width:220px;height:220px;border-radius:8px;
+    display:flex;align-items:center;justify-content:center;
+    background:linear-gradient(145deg,#111827,#081223);
+    border:2px solid rgba(255,255,255,0.04);
+    cursor:pointer;user-select:none;position:relative;box-shadow:0 8px 30px rgba(2,6,23,0.7)
+  }
+  #clickSquare.disabled{opacity:0.6;cursor:default;filter:grayscale(0.05) saturate(0.9)}
+  #clickText{font-size:18px;font-weight:600}
+  .cooldownBar{position:absolute;left:6px;right:6px;bottom:8px;height:8px;border-radius:6px;background: rgba(255,255,255,0.04);overflow:hidden}
+  .cooldownFill{height:100%;width:0%;background:linear-gradient(90deg,var(--accent),#60a5fa)}
+  .meta{display:flex;gap:10px;align-items:center;color:var(--muted);font-size:13px}
+  .collection{margin-top:18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:12px}
+  .card{background:linear-gradient(180deg, rgba(255,255,255,0.01), rgba(255,255,255,0));padding:8px;border-radius:8px;display:flex;flex-direction:column;align-items:center;gap:8px;border:1px solid rgba(255,255,255,0.03)}
+  .card canvas{width:100px;height:100px;image-rendering:pixelated;border-radius:6px;background:#061018}
+  .tag{font-size:12px;color:var(--muted)}
+  .controls{display:flex;gap:8px;align-items:center;margin-top:10px}
+  .btn{padding:8px 10px;border-radius:8px;background:#0b1626;border:1px solid rgba(255,255,255,0.03);cursor:pointer;color:var(--muted)}
+  footer{margin-top:18px;color:var(--muted);font-size:13px}
+  .small{font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Generative Sprite Clicker — Extended Colors</h1>
+    <div class="meta">Click the square to collect unique animated sprites. Colors determine behavior/patterns.</div>
+  </header>
+
+  <div class="center-area">
+    <div id="clickSquare" title="Click to generate a sprite">
+      <div id="clickText">CLICK</div>
+      <div class="cooldownBar"><div class="cooldownFill" id="cooldownFill"></div></div>
+    </div>
+
+    <div class="controls">
+      <button class="btn" id="clearBtn">Clear Collection</button>
+      <button class="btn" id="exportBtn">Export Visible as PNG</button>
+      <div class="small">Sprites generated: <span id="count">0</span></div>
+    </div>
+
+    <div class="collection" id="collection"></div>
+  </div>
+
+  <footer class="small" style="margin-top:18px">
+    Each sprite is generated procedurally at <strong>256×256</strong> "fine" pixels. New families: Orange, White, Brown, Gray, Pink, Cyan, Teal, Lime, Black, Silver, Bronze and more — each with its own pattern/animation.
+  </footer>
+</div>
+
+<script>
+/* -------------------------
+   Config
+   ------------------------- */
+const SPRITE_PIXEL_SIZE = 256;        // internal canvas pixel resolution (fine)
+const DISPLAY_SIZE = 100;            // displayed CSS size for collection canvases
+const COOLDOWN_MS = 1100;            // wind-up between clicks
+const MAX_COLLECTION = 600;
+
+/* -------------------------
+   Utilities
+   ------------------------- */
+// Small seeded RNG (Mulberry32)
+function mulberry32(seed) {
+  return function() {
+    seed |= 0;
+    seed = seed + 0x6D2B79F5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  }
+}
+function randInt(rng, a, b){ return Math.floor(rng()*(b-a+1))+a }
+function choose(rng, arr){ return arr[Math.floor(rng()*arr.length)] }
+
+/* -------------------------
+   Color palettes + types (extended)
+   ------------------------- */
+const TYPES = [
+  {name:'Red',     base:'#ff4d4d', behavior:'spiky'},
+  {name:'Blue',    base:'#4dc7ff', behavior:'flow'},
+  {name:'Green',   base:'#66ff88', behavior:'organic'},
+  {name:'Purple',  base:'#c38bff', behavior:'geo'},
+  {name:'Gold',    base:'#ffd070', behavior:'spark'},
+
+  // Extended families:
+  {name:'Orange',  base:'#ff914d', behavior:'flame'},
+  {name:'White',   base:'#ffffff', behavior:'wisp'},
+  {name:'Brown',   base:'#9c6644', behavior:'rock'},
+  {name:'Gray',    base:'#b0b0b0', behavior:'metal'},
+  {name:'Pink',    base:'#ff7eb9', behavior:'bubble'},
+  {name:'Cyan',    base:'#00eaff', behavior:'flow'},
+  {name:'Teal',    base:'#009688', behavior:'organic'},
+  {name:'Lime',    base:'#a6ff4d', behavior:'spiky'},
+  {name:'Black',   base:'#1c1c1c', behavior:'void'},
+  {name:'Silver',  base:'#cfd8dc', behavior:'metal'},
+  {name:'Bronze',  base:'#b06b3b', behavior:'rock'},
+  {name:'Magenta', base:'#ff2dcb', behavior:'bubble'}
+];
+
+/* -------------------------
+   Sprite class
+   ------------------------- */
+class Sprite {
+  constructor(seed){
+    this.seed = seed|0;
+    this.rng = mulberry32(this.seed);
+    this.type = choose(this.rng, TYPES);
+    this.params = this.generateParams();
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = SPRITE_PIXEL_SIZE;
+    this.canvas.height = SPRITE_PIXEL_SIZE;
+    this.display = document.createElement('canvas');
+    this.display.width = DISPLAY_SIZE;
+    this.display.height = DISPLAY_SIZE;
+    this.display.style.imageRendering = 'pixelated';
+    this.ctx = this.canvas.getContext('2d', {alpha:true});
+    this.dctx = this.display.getContext('2d', {alpha:true});
+    this.t = 0;
+    this.alive = true;
+    this.prepareBase();
+  }
+
+  generateParams(){
+    const p = {};
+    p.palette = this.generatePalette();
+    p.scale = 0.5 + this.rng()*1.4;
+    p.symmetry = 2 + randInt(this.rng, 0, 6);
+    p.noiseSeed = Math.floor(this.rng()*10000);
+    p.speed = 0.6 + this.rng()*1.8;
+    p.contrast = 0.6 + this.rng()*0.9;
+    // behavior knobs
+    switch(this.type.behavior){
+      case 'spiky':
+        p.spikes = 6 + randInt(this.rng, 0, 18);
+        p.spikeSharp = 0.3 + this.rng()*1.1; break;
+      case 'flow':
+        p.waves = 3 + randInt(this.rng,0,6);
+        p.waveAmp = 6 + this.rng()*22; break;
+      case 'organic':
+        p.blobCount = 2 + randInt(this.rng, 0, 5);
+        p.blobJitter = 0.6 + this.rng()*2.0; break;
+      case 'geo':
+        p.layers = 2 + randInt(this.rng, 0, 6);
+        p.rotationSpeed = (this.rng()*2-1)*0.6; break;
+      case 'spark':
+        p.sparkCount = 12 + randInt(this.rng,0,36);
+        p.sparkSpeed = 0.6 + this.rng()*2.0; break;
+      case 'flame':
+        p.flameStrips = 5 + randInt(this.rng,0,6);
+        p.flameJitter = 8 + this.rng()*28; break;
+      case 'wisp':
+        p.wispTails = 3 + randInt(this.rng,0,5);
+        p.wispFade = 0.08 + this.rng()*0.25; break;
+      case 'rock':
+        p.rockLayers = 3 + randInt(this.rng,0,6);
+        p.crackChance = this.rng(); break;
+      case 'metal':
+        p.shardCount = 3 + randInt(this.rng,0,8);
+        p.shine = this.rng(); break;
+      case 'bubble':
+        p.bubbleCount = 4 + randInt(this.rng,0,8);
+        p.bubblePulse = 0.6 + this.rng()*1.6; break;
+      case 'void':
+        p.voidRings = 2 + randInt(this.rng,0,4);
+        p.voidPulse = 0.4 + this.rng()*1.2; break;
+      default:
+        // generic knobs
+        p.generic = this.rng();
+    }
+    return p;
+  }
+
+  generatePalette(){
+    const base = hexToRgb(this.type.base);
+    const pal = [];
+    // produce several shades and tints
+    const count = 4 + randInt(this.rng, 0, 3);
+    for(let i=0;i<count;i++){
+      const t = Math.pow(this.rng(), 1.25);
+      // vary brightness and saturation mildly
+      const r = clamp(base.r + Math.floor((this.rng()*2-1)*48),0,255);
+      const g = clamp(base.g + Math.floor((this.rng()*2-1)*48),0,255);
+      const b = clamp(base.b + Math.floor((this.rng()*2-1)*48),0,255);
+      const a = clamp(1 - 0.07*i + (this.rng()*0.06-0.03), 0.45, 1);
+      pal.push(rgbToCss(r,g,b,a));
+    }
+    return pal;
+  }
+
+  prepareBase(){
+    const tCtx = this.ctx;
+    const w = this.canvas.width, h = this.canvas.height;
+    // subtle radial background tinted toward base color
+    const g = tCtx.createRadialGradient(w*0.5, h*0.45, w*0.06, w*0.5, h*0.5, w*0.95);
+    g.addColorStop(0, this.params.palette[0]);
+    g.addColorStop(1, '#041018');
+    tCtx.fillStyle = g;
+    tCtx.fillRect(0,0,w,h);
+    // tiny noise
+    const img = tCtx.createImageData(w,h);
+    for(let i=0;i<img.data.length;i+=4){
+      const v = Math.floor(this.rng()*18);
+      img.data[i]=v; img.data[i+1]=v; img.data[i+2]=v; img.data[i+3]=8;
+    }
+    tCtx.putImageData(img,0,0);
+  }
+
+  drawFrame(dt){
+    this.t += dt * this.params.speed;
+    const ctx = this.ctx;
+    const w = this.canvas.width, h = this.canvas.height;
+    // clear central area, keep background
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(w*0.12, h*0.12, w*0.76, h*0.76);
+    ctx.translate(w/2, h/2);
+    ctx.scale(this.params.scale, this.params.scale);
+
+    // dispatch to behavior-specific draw
+    switch(this.type.behavior){
+      case 'spiky': this.drawSpiky(ctx); break;
+      case 'flow': this.drawFlow(ctx); break;
+      case 'organic': this.drawOrganic(ctx); break;
+      case 'geo': this.drawGeo(ctx); break;
+      case 'spark': this.drawSparks(ctx); break;
+      case 'flame': this.drawFlame(ctx); break;
+      case 'wisp': this.drawWisp(ctx); break;
+      case 'rock': this.drawRock(ctx); break;
+      case 'metal': this.drawMetal(ctx); break;
+      case 'bubble': this.drawBubble(ctx); break;
+      case 'void': this.drawVoid(ctx); break;
+      default: this.drawGeo(ctx); break;
+    }
+
+    ctx.restore();
+    // draw downscaled copy to display canvas
+    this.dctx.clearRect(0,0,this.display.width,this.display.height);
+    this.dctx.drawImage(this.canvas, 0,0, this.display.width, this.display.height);
+  }
+
+  drawSpiky(ctx){
+    const p = this.params; const t = this.t;
+    const spikes = p.spikes;
+    for(let layer=0; layer<3; layer++){
+      const rBase = 48 + layer*20;
+      ctx.beginPath();
+      for(let i=0;i<spikes;i++){
+        const ang = (i/spikes) * Math.PI*2 + (t*0.12*(1+layer*0.25));
+        const jitter = 1 + Math.sin(t*0.9 + i)*p.spikeSharp*8;
+        const r = rBase + Math.sin(i*1.3 + t*(0.6+layer*0.3))*18*jitter;
+        const x = Math.cos(ang)*r;
+        const y = Math.sin(ang)*r;
+        if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = p.palette[(layer+1)%p.palette.length];
+      ctx.globalAlpha = 0.95 - layer*0.22;
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.arc(0,0,16,0,Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fill();
+  }
+
+  drawFlow(ctx){
+    const p = this.params; const t = this.t;
+    const baseR = 68;
+    for(let ring=0; ring<6; ring++){
+      const r = baseR + ring*14;
+      const segs = 120;
+      ctx.beginPath();
+      for(let i=0;i<=segs;i++){
+        const a = (i/segs)*Math.PI*2;
+        const noise = Math.sin(a* p.waves + t*0.9 + ring)*p.waveAmp*(1 + ring*0.05);
+        const rmod = r + noise;
+        const x = Math.cos(a)*rmod;
+        const y = Math.sin(a)*rmod;
+        if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = p.palette[ring % p.palette.length];
+      ctx.globalAlpha = 0.9 - ring*0.12;
+      ctx.fill();
+    }
+    ctx.beginPath();
+    const ang = t*0.8;
+    ctx.arc(Math.cos(ang)*30, Math.sin(ang)*20, 10 + Math.sin(t*1.3)*3, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fill();
+  }
+
+  drawOrganic(ctx){
+    const p = this.params; const t = this.t;
+    for(let b=0;b<p.blobCount;b++){
+      const angle = (b/p.blobCount)*Math.PI*2 + t*0.35*(b+1);
+      const rx = Math.cos(angle)*(40 + b*18 + Math.sin(t*(0.6+b))*12);
+      const ry = Math.sin(angle)*(28 + b*12 + Math.cos(t*(0.8+b))*10);
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, 40 + b*10 + Math.sin(t*(0.7+b))*8, 30 + Math.cos(t*(0.5+b))*8, angle*0.3, 0, Math.PI*2);
+      ctx.fillStyle = p.palette[b % p.palette.length];
+      ctx.globalAlpha = 0.95 - b*0.12;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 0.18;
+    for(let v=0; v<5; v++){
+      ctx.beginPath();
+      ctx.moveTo(-60 + v*30, -20);
+      ctx.bezierCurveTo(-10, 10 + Math.sin(t+v)*10, 10, -12 + Math.cos(t+v)*8, 60 - v*20, 30);
+      ctx.strokeStyle = p.palette[(v+1)%p.palette.length];
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+  }
+
+  drawGeo(ctx){
+    const p = this.params; const t = this.t;
+    const seg = p.symmetry;
+    const layers = p.layers || 4;
+    for(let L=0; L<layers; L++){
+      ctx.save();
+      ctx.rotate(t*(p.rotationSpeed || 0.2)*(L+1) + L*0.3);
+      const radius = 28 + L*22;
+      ctx.beginPath();
+      for(let i=0;i<seg;i++){
+        const a = (i/seg)*Math.PI*2;
+        const rr = radius + Math.sin(t*0.9 + i*0.6 + L)*10;
+        const x = Math.cos(a)*rr;
+        const y = Math.sin(a)*rr;
+        if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = p.palette[L % p.palette.length];
+      ctx.globalAlpha = 0.95 - L*0.18;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  drawSparks(ctx){
+    const p = this.params; const t = this.t;
+    ctx.beginPath();
+    ctx.arc(0,0,36 + Math.sin(t*0.9)*6,0,Math.PI*2);
+    ctx.fillStyle = p.palette[1];
+    ctx.globalAlpha = 0.12;
+    ctx.fill();
+    for(let i=0;i<p.sparkCount;i++){
+      const a = (i/p.sparkCount)*Math.PI*2 + t*0.8*(i%3-1);
+      const r = 60 + (Math.sin(t*(0.5+i*0.03))*20);
+      const x = Math.cos(a)*r;
+      const y = Math.sin(a)*r;
+      ctx.beginPath();
+      const s = 2 + (i%6);
+      ctx.rect(x, y, s, s);
+      ctx.fillStyle = p.palette[i % p.palette.length];
+      ctx.globalAlpha = 0.9 - Math.abs(Math.sin(t + i))*0.6;
+      ctx.fill();
+    }
+  }
+
+  drawFlame(ctx){
+    const p = this.params; const t = this.t;
+    const strips = p.flameStrips;
+    for(let s=0; s<strips; s++){
+      const rBase = 40 + s*12 + Math.sin(t*0.9 + s)*6;
+      ctx.beginPath();
+      ctx.moveTo(0, rBase*-0.05);
+      for(let i=0;i<30;i++){
+        const pct = i/29;
+        const ang = (pct-0.5)*Math.PI*0.6;
+        const sway = Math.sin(t*1.5 + i*0.8 + s)*p.flameJitter*(1-pct);
+        const x = Math.sin(ang)* (10 + s*6) + sway;
+        const y = -pct*(rBase + 60 + s*10);
+        ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = p.palette[s % p.palette.length];
+      ctx.globalAlpha = 0.85 - s*0.12;
+      ctx.fill();
+    }
+    // ember dots
+    for(let e=0;e<10;e++){
+      const ang = Math.random()*Math.PI*2;
+      const r = 10 + Math.abs(Math.sin(t*1.3 + e))*80;
+      ctx.beginPath();
+      ctx.arc(Math.cos(ang)*r, Math.sin(ang)*r*0.6, 2 + (e%3), 0, Math.PI*2);
+      ctx.fillStyle = p.palette[e % p.palette.length];
+      ctx.globalAlpha = 0.9 - (e%3)*0.2;
+      ctx.fill();
+    }
+  }
+
+  drawWisp(ctx){
+    const p = this.params; const t = this.t;
+    ctx.globalAlpha = 0.9;
+    for(let tail=0; tail<p.wispTails; tail++){
+      const baseAng = tail*(Math.PI*2/p.wispTails) + Math.sin(t*(0.4+tail*0.1))*0.4;
+      ctx.beginPath();
+      for(let i=0;i<40;i++){
+        const pct = i/39;
+        const a = baseAng + Math.sin(i*0.3 + t*0.6)*0.6;
+        const r = 10 + pct*120 + Math.sin(t*1.1 + i*0.2)*6;
+        const x = Math.cos(a)*r;
+        const y = Math.sin(a)*r*0.6;
+        if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.strokeStyle = p.palette[0];
+      ctx.lineWidth = 6*(1 - tail*0.12);
+      ctx.globalAlpha = 0.24 - tail*p.wispFade;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 0.07;
+    ctx.beginPath();
+    ctx.arc(0,0,22 + Math.sin(t*0.9)*6,0,Math.PI*2);
+    ctx.fillStyle = p.palette[1] || 'rgba(255,255,255,0.08)';
+    ctx.fill();
+  }
+
+  drawRock(ctx){
+    const p = this.params; const t = this.t;
+    const layers = p.rockLayers;
+    for(let L=0; L<layers; L++){
+      ctx.save();
+      ctx.translate(Math.sin(t*(0.3+L*0.15))*8, Math.cos(t*(0.25+L*0.12))*6);
+      ctx.beginPath();
+      const r = 36 + L*18;
+      const verts = 6 + L;
+      for(let i=0;i<verts;i++){
+        const a = (i/verts)*Math.PI*2;
+        const rr = r + (this.rng()*20 - 10) - Math.abs(Math.sin(t + i))*6;
+        const x = Math.cos(a)*rr;
+        const y = Math.sin(a)*rr;
+        if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = p.palette[L % p.palette.length];
+      ctx.globalAlpha = 0.95 - L*0.12;
+      ctx.fill();
+      // occasional crack
+      if(this.rng() < p.crackChance * 0.6){
+        ctx.beginPath();
+        ctx.moveTo(-r*0.2, -r*0.1);
+        ctx.lineTo(r*0.1, r*0.4);
+        ctx.lineTo(r*0.3, r*0.2);
+        ctx.strokeStyle = 'rgba(10,10,10,0.25)';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  drawMetal(ctx){
+    const p = this.params; const t = this.t;
+    // central polished plate
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 60, 48, Math.sin(t*0.1)*0.2, 0, Math.PI*2);
+    ctx.fillStyle = p.palette[0];
+    ctx.globalAlpha = 0.95;
+    ctx.fill();
+    // shards with bright glints
+    for(let i=0;i<p.shardCount;i++){
+      ctx.save();
+      ctx.rotate((i/p.shardCount)*Math.PI*2 + t*0.6*(i%2?1:-1));
+      ctx.beginPath();
+      ctx.moveTo(20, -6);
+      ctx.lineTo(80, -20);
+      ctx.lineTo(60, 10);
+      ctx.closePath();
+      ctx.fillStyle = p.palette[i % p.palette.length];
+      ctx.globalAlpha = 0.85 - i*0.06;
+      ctx.fill();
+      // sheen
+      ctx.beginPath();
+      ctx.moveTo(28, -8);
+      ctx.lineTo(62, -14);
+      ctx.strokeStyle = `rgba(255,255,255,${0.12 + p.shine*0.2})`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  drawBubble(ctx){
+    const p = this.params; const t = this.t;
+    for(let i=0;i<p.bubbleCount;i++){
+      const ang = (i/p.bubbleCount)*Math.PI*2 + Math.sin(t*(0.6+i*0.1))*0.6;
+      const r = 18 + (i%3)*10 + Math.sin(t*(0.5+i*0.07))*6;
+      const x = Math.cos(ang)*(20 + i*6);
+      const y = Math.sin(ang)*(10 + i*4);
+      ctx.beginPath();
+      ctx.arc(x, y, r*(0.7 + 0.2*Math.sin(t*p.bubblePulse + i)), 0, Math.PI*2);
+      ctx.fillStyle = p.palette[i % p.palette.length];
+      ctx.globalAlpha = 0.75 - (i%4)*0.12;
+      ctx.fill();
+      // rim highlight
+      ctx.beginPath();
+      ctx.arc(x - r*0.25, y - r*0.25, r*0.28, 0, Math.PI*2);
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fill();
+    }
+  }
+
+  drawVoid(ctx){
+    const p = this.params; const t = this.t;
+    // dark core rings with glowing edges
+    for(let r=0;r<p.voidRings;r++){
+      const R = 18 + r*28 + Math.sin(t*(0.4+r*0.2))*8;
+      ctx.beginPath();
+      ctx.arc(0,0,R,0,Math.PI*2);
+      ctx.fillStyle = 'rgba(0,0,0,0.95)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0,0,R+6,0,Math.PI*2);
+      ctx.strokeStyle = `rgba(120,80,200,${0.08 + 0.06*Math.sin(t*(0.7+r))})`;
+      ctx.lineWidth = 10;
+      ctx.stroke();
+    }
+    // negative-space particles
+    for(let i=0;i<10;i++){
+      const a = Math.random()*Math.PI*2;
+      const r = 40 + Math.abs(Math.sin(t + i))*60;
+      ctx.beginPath();
+      ctx.rect(Math.cos(a)*r, Math.sin(a)*r*0.6, 3,3);
+      ctx.fillStyle = 'rgba(255,255,255,0.02)';
+      ctx.fill();
+    }
+  }
+}
+
+/* -------------------------
+   Helpers for color
+   ------------------------- */
+function hexToRgb(hex){
+  const h = hex.replace('#','');
+  const bigint = parseInt(h,16);
+  if(h.length===6) {
+    return {r:(bigint>>16)&255, g:(bigint>>8)&255, b:bigint&255};
+  } else {
+    return {r:200,g:200,b:200};
+  }
+}
+function rgbToCss(r,g,b,a=1){ return `rgba(${r},${g},${b},${a})` }
+function clamp(v,a,b){ return Math.max(a,Math.min(b,v)) }
+
+/* -------------------------
+   App logic
+   ------------------------- */
+const clickSquare = document.getElementById('clickSquare');
+const cooldownFill = document.getElementById('cooldownFill');
+const collection = document.getElementById('collection');
+const countSpan = document.getElementById('count');
+const clearBtn = document.getElementById('clearBtn');
+const exportBtn = document.getElementById('exportBtn');
+
+let isCooling = false;
+let sprites = [];
+let frameLast = performance.now();
+
+clickSquare.addEventListener('click', () => {
+  if(isCooling) return;
+  triggerGenerate();
+});
+
+clearBtn.addEventListener('click', () => {
+  sprites.forEach(s => s.alive = false);
+  sprites = [];
+  collection.innerHTML = '';
+  countSpan.textContent = '0';
+});
+
+exportBtn.addEventListener('click', () => {
+  // export a single combined PNG of visible displayed canvases
+  if(sprites.length === 0) return alert('No sprites to export');
+  const cols = Math.min(8, sprites.length);
+  const rows = Math.ceil(sprites.length / cols);
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = cols * size;
+  canvas.height = rows * size;
+  const ctx = canvas.getContext('2d');
+  // draw current high-res canvases (downscaled)
+  for(let i=0;i<sprites.length;i++){
+    const sx = (i % cols) * size;
+    const sy = Math.floor(i / cols) * size;
+    ctx.drawImage(sprites[i].canvas, 0,0, sprites[i].canvas.width, sprites[i].canvas.height, sx, sy, size, size);
+  }
+  const data = canvas.toDataURL('image/png');
+  const a = document.createElement('a');
+  a.href = data;
+  a.download = 'sprites_collection.png';
+  document.body.appendChild(a); a.click(); a.remove();
+});
+
+/* -------------------------
+   Cooldown / create logic
+   ------------------------- */
+function triggerGenerate(){
+  isCooling = true;
+  clickSquare.classList.add('disabled');
+  const start = performance.now();
+  const end = start + COOLDOWN_MS;
+
+  function step(){
+    const now = performance.now();
+    const p = clamp((now - start) / (end - start), 0, 1);
+    cooldownFill.style.width = (p*100) + '%';
+    if(now < end) requestAnimationFrame(step);
+    else {
+      isCooling = false;
+      clickSquare.classList.remove('disabled');
+      cooldownFill.style.width = '0%';
+    }
+  }
+  requestAnimationFrame(step);
+
+  const seed = Math.floor(Math.random()*1000000000) ^ Date.now();
+  createAndAddSprite(seed);
+}
+
+function createAndAddSprite(seed){
+  if(sprites.length >= MAX_COLLECTION) {
+    const oldest = sprites.shift();
+    if(oldest && oldest.display && oldest.display.parentNode) {
+      oldest.alive = false;
+      oldest.display.parentNode.remove();
+    }
+  }
+  const s = new Sprite(seed);
+  sprites.push(s);
+
+  const card = document.createElement('div'); card.className='card';
+  const canvasEl = s.display;
+  const tag = document.createElement('div'); tag.className='tag';
+  tag.textContent = `${s.type.name} — ${s.type.behavior}`;
+  const seedLabel = document.createElement('div'); seedLabel.className='small';
+  seedLabel.textContent = `seed: ${s.seed}`;
+  card.appendChild(canvasEl);
+  card.appendChild(tag);
+  card.appendChild(seedLabel);
+  collection.prepend(card);
+  countSpan.textContent = String(sprites.length);
+}
+
+/* -------------------------
+   Animation loop
+   ------------------------- */
+function animate(now){
+  const dt = (now - frameLast) / 1000;
+  frameLast = now;
+  for(let i=sprites.length-1;i>=0;i--){
+    const s = sprites[i];
+    if(!s.alive){
+      sprites.splice(i,1);
+      continue;
+    }
+    s.drawFrame(dt);
+  }
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+/* -------------------------
+   Starter sample
+   ------------------------- */
+(function createStarter(){
+  const seed = Math.floor(Math.random()*10000000);
+  createAndAddSprite(seed);
+})();
+</script>
+</body>
+</html>
